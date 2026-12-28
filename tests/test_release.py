@@ -103,3 +103,28 @@ def test_mcp_channel(runtime):
         assert "private body" not in str(notification)
         send("tools/call", {"name": "inbox", "arguments": {}}, 3)
         assert "private body" in read()["result"]["content"][0]["text"]
+
+
+def test_cross_client_handoff(runtime):
+    sender = runtime("one")
+    receiver = runtime("two")
+    command = [
+        *sender,
+        "send",
+        "two",
+        "--kind",
+        "review",
+        "--text",
+        "Review résumé — 第三稿",
+        "--key",
+        "repeatable",
+    ]
+    first = call(command)
+    assert call(command) == first
+    mid = first["receipts"][0]["id"]
+    assert call([*receiver, "inbox"])["peer_data"][0]["body"] == "Review résumé — 第三稿"
+    call([*receiver, "reply", mid, "--text", "Done", "--key", "reply-key"])
+    call([*receiver, "ack", mid])
+    assert call([*sender, "status", mid])["acknowledged"]
+    assert call([*sender, "inbox", "--replies", mid])["peer_data"][0]["body"] == "Done"
+    assert call([*receiver, "inbox"])["peer_data"] == []

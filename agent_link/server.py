@@ -1,6 +1,7 @@
 """Loopback-only HTTP service, one authenticated address per peer."""
 
 import json
+import ntpath
 import os
 import secrets
 from contextlib import asynccontextmanager
@@ -26,7 +27,12 @@ from .mailbox import NAME, Mailbox, Send
 
 def valid_peer(peer: str):
     # Device names remain reserved on Windows even with a .token suffix.
-    return NAME.fullmatch(peer) and not PureWindowsPath(peer + ".token").is_reserved()
+    if not isinstance(peer, str) or not NAME.fullmatch(peer):
+        return False
+    path = peer + ".token"
+    if hasattr(ntpath, "isreserved"):
+        return not ntpath.isreserved(path)
+    return not PureWindowsPath(path).is_reserved()  # Python 3.12
 
 
 def initialize(folder: Path, peers: list[str]):

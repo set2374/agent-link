@@ -76,6 +76,7 @@ def main():
         parser.error("Invalid port")
     try:
         if args.op in ("init", "serve"):
+            os.environ.setdefault("OTEL_INSTRUMENTATION_A2A_SDK_ENABLED", "false")
             from .server import create_app, initialize
 
             os.umask(0o077)

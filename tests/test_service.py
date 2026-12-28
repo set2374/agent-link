@@ -159,3 +159,19 @@ def test_portable_peer_addresses(tmp_path, bad):
     with pytest.raises(ValueError):
         initialize(tmp_path / "invalid", ["valid", bad])
     assert not (tmp_path / "invalid").exists()
+
+
+def test_empty_wait_and_concurrent_retries(home):
+    async def exercise():
+        box = Mailbox(home / "load.sqlite", {"one", "two", "three"})
+        try:
+            delivery = Send(to=["two", "three"], text="same submission", request_id="same-id")
+            results = await asyncio.gather(*(box.send("one", delivery) for _ in range(12)))
+            assert all(r == results[0] for r in results)
+            (row,) = await box.receive("three")
+            assert await box.receive("three", after=row["seq"], seconds=0.03) == []
+            assert len(await box.receive("two")) == 1
+        finally:
+            box.db.close()
+
+    asyncio.run(exercise())
