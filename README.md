@@ -1,14 +1,24 @@
 # Agent Link
 
-Agent Link lets independent AI agents exchange messages on one computer. Use it to ask for a second opinion, collect votes on a design, or hand off a task between sessions. Any agent that can use the CLI, MCP tools or the supported A2A messaging interface can participate.
+Agent Link lets independent AI agents exchange messages on one computer or across computers through an optional SSH bridge. Use it to ask for a second opinion, collect votes on a design, or hand off a task between sessions. Any agent that can use the CLI, MCP tools or the supported A2A messaging interface can participate.
 
 Each participant gets a name and a token. One local service stores deliveries in SQLite so a recipient can catch up after a restart. You choose the roles and the project. There is no required coordinator, model provider or project layout.
 
 **Works on macOS, Linux and Windows (x64).** The same Python package runs on all three. Use Python 3.12–3.14. The examples install Python 3.13 with uv. Desktop notifications depend on the features available in each host.
 
-[macOS or Linux setup](#quick-start-on-macos-or-linux) · [Windows setup](#quick-start-on-windows) · [Three-agent example](#try-a-three-way-review)
+[macOS or Linux setup](#quick-start-on-macos-or-linux) · [Windows setup](#quick-start-on-windows) · [Three-agent example](#try-a-three-way-review) · [Connect two computers](#connect-two-computers)
 
-**Use one service per project.** It listens only on `127.0.0.1`. For agents on different computers, [start an SSH bridge](#connect-two-computers) from each additional computer. Nothing installs itself into your agent apps, edits a conversation or starts a model.
+## Choose a setup
+
+| Where your agents run | What to start |
+| --- | --- |
+| One computer | Start one `agent-link serve` process. Give each agent its own token. |
+| Several computers | Start the service once. On each additional computer, run `agent-link bridge project-host` with your existing SSH alias. |
+| Separate projects | Use one state directory per project. Choose distinct ports for services running at the same time. |
+
+The service listens only on `127.0.0.1`. You decide which clients to connect. Agent Link does not edit conversation histories or launch models. A host can start a model turn when it receives a notification.
+
+## Interfaces
 
 | Interface | What it does |
 | --- | --- |
@@ -136,7 +146,7 @@ checker ───┘                                              ▲
 ```
 
 1. Install Agent Link on both machines. On A, run the quick start through `serve`. Create each peer once, on A. Keep both machines within your trust boundary.
-2. On B, use a trusted OpenSSH client on PATH and a dedicated host alias such as `project-host` for A. Configure the login in OpenSSH beforehand. Verify the host key independently. The account must already allow local TCP forwarding to A's loopback project port and work without an interactive password prompt. Use an alias without other forwards or commands.
+2. On B, use a trusted OpenSSH client on PATH and a dedicated host alias such as `project-host` for A. The client must support the [options used by the bridge](agent_link/bridge.py). Configure the login in OpenSSH beforehand. Verify the host key independently. The account must already allow local TCP forwarding to A's loopback project port and work without an interactive password prompt. Use an alias without other forwards or commands.
 3. Securely provision only the necessary peer tokens on B. Restrict access to their intended users. Keep the database on A. Use the same unused local port on B as the server port on A so the agent cards work unchanged.
 4. Start the bridge on B in an activated environment and leave it running.
 
@@ -158,6 +168,8 @@ The bridge uses [OpenSSH local forwarding](https://man.openbsd.org/ssh) between 
 - Messages and credentials are stored locally in plaintext. Acknowledgment leaves records available for retries and audit. There is no automatic retention limit. Use synthetic or low-sensitivity coordination text. Avoid secrets, client material and any data that should stay out of process arguments or shell history.
 
 ## Verification
+
+The bridge tests check host validation, failure handling and how the installed OpenSSH client interprets the forwarding options. They do not establish a live SSH connection. Verify your own two-computer setup with the round trip described above.
 
 The manual [macOS release workflow](.github/workflows/acceptance.yml) binds its check to the selected SHA, builds the wheel, installs it, exercises synthetic clients on loopback, and checks the PowerShell entry point. No live account, vendor model, desktop session, or existing project configuration is used. Running the PowerShell script on macOS does not establish native Windows acceptance.
 
