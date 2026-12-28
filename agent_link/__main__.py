@@ -1,0 +1,104 @@
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+from filelock import Timeout
+
+from .client import api, connect, watch
+
+
+async def run(args):
+    op = args.op
+    async with connect(args.port, args.token) as client:
+        if op == "mcp":
+            from .tools import serve_stdio
+
+            await serve_stdio(client, args.token, args.claude_channel)
+            return
+        if op == "listen":
+            await watch(client, args.token, args.codex_thread, args.after)
+            return
+        if op == "agents":
+            result = await api(client, "agents")
+        elif op == "send":
+            result = await api(
+                client, "send", to=args.to, kind=args.kind, text=args.text, request_id=args.key
+            )
+        elif op == "reply":
+            result = await api(
+                client, "send", reply_to=args.id, kind="reply", text=args.text, request_id=args.key
+            )
+        elif op == "inbox":
+            result = await api(
+                client, "receive", after=args.after, seconds=args.seconds, reply_to=args.replies
+            )
+        else:
+            result = await api(client, op, id=args.id)
+        print(json.dumps(result, indent=2))
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="agent-link")
+    parser.add_argument("--port", type=int, default=int(os.getenv("AGENT_LINK_PORT", "18736")))
+    parser.add_argument("--token", type=Path, default=os.getenv("AGENT_LINK_TOKEN_FILE"))
+    subs = parser.add_subparsers(dest="op", required=True)
+    init = subs.add_parser("init")
+    init.add_argument("folder", type=Path)
+    init.add_argument("peers", nargs="+")
+    subs.add_parser("serve").add_argument("folder", type=Path)
+    subs.add_parser("agents")
+    for name in ["ack", "status", "reply", "send"]:
+        p = subs.add_parser(name)
+        if name != "send":
+            p.add_argument("id")
+        else:
+            p.add_argument("to", nargs="+")
+            p.add_argument("--kind", choices=["message", "review", "vote"], default="message")
+        if name in ("send", "reply"):
+            p.add_argument("--text", required=True)
+            p.add_argument("--key", default=uuid4().hex)
+    inbox = subs.add_parser("inbox")
+    inbox.add_argument("--seconds", type=int, default=0)
+    inbox.add_argument("--replies")
+    inbox.add_argument("--after", type=int, default=0)
+    listen = subs.add_parser("listen")
+    listen.add_argument("--after", type=int, default=0)
+    listen.add_argument(
+        "--codex-thread", help="Explicitly opt into notice-only Codex queue delivery"
+    )
+    subs.add_parser("mcp").add_argument("--claude-channel", action="store_true")
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("Invalid port")
+    try:
+        if args.op in ("init", "serve"):
+            from .server import create_app, initialize
+
+            os.umask(0o077)
+            if args.op == "init":
+                initialize(args.folder, args.peers)
+                return
+            import uvicorn
+
+            uvicorn.run(
+                create_app(args.folder, args.port),
+                host="127.0.0.1",
+                port=args.port,
+                access_log=False,
+                proxy_headers=False,
+                timeout_graceful_shutdown=3,
+            )
+            return
+        if args.token is None:
+            parser.error("Provide --token FILE or AGENT_LINK_TOKEN_FILE")
+        asyncio.run(run(args))
+    except (ValueError, OSError, httpx.HTTPError, Timeout) as e:
+        parser.exit(1, f"agent-link: {e}\\n")
+
+
+if __name__ == "__main__":
+    main()

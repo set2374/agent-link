@@ -1,0 +1,22 @@
+[project]
+name = "agent-link"
+version = "0.1.0"
+description = "Local agent messaging over A2A and MCP"
+requires-python = ">=3.12,<3.15"
+dependencies = ["a2a-sdk>=1.0,<2", "mcp>=1.25,<2", "uvicorn>=0.35,<1", "httpx>=0.28,<1", "starlette>=0.48,<2", "filelock>=3.20,<4"]
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "ruff>=0.12"]
+
+[tool.ruff]
+line-length=100
+
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project.scripts]
+agent-link = "agent_link.__main__:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

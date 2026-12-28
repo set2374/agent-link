@@ -1,0 +1,43 @@
+name: macOS release acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit SHA expected on the selected ref
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: agent-link-macos-release
+  cancel-in-progress: true
+jobs:
+  packaged-macos:
+    runs-on: macos-15
+    timeout-minutes: 7
+    steps:
+      - name: Bind the run to the requested commit
+        env:
+          EXPECTED: ${{ inputs.commit }}
+        run: test "$EXPECTED" = "$GITHUB_SHA"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          version: "0.11.25"
+          enable-cache: false
+      - name: Build the wheel and install into a clean macOS environment
+        run: |
+          uv python install 3.13
+          uv sync --frozen --python 3.13 --no-install-project
+          uv build --wheel --python 3.13
+          uv pip install --no-deps dist/*.whl
+      - name: Verify the installed entry point and synthetic session adapters
+        run: |
+          source .venv/bin/activate
+          ruff check agent_link tests
+          ruff format --check agent_link tests
+          cd "$RUNNER_TEMP"
+          agent-link --help
+          python -m pytest -q "$GITHUB_WORKSPACE/tests"
