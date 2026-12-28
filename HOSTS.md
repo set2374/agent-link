@@ -2,6 +2,35 @@
 
 Keep production sessions unchanged while testing. Choose disposable identities and a dedicated port. The examples use the `reviewer` identity. Give each client its own token path. A normal MCP connection supplies tools. Idle delivery also needs a host notification or a background command.
 
+## Multiple threads in one app
+
+Use one address per independently reachable thread. Each thread can message its neighbors and peers in other apps. Choose a new private state directory for the example below. Run the server in one terminal.
+
+```sh
+agent-link init example-threads codex-api codex-ui cursor-review
+agent-link serve example-threads
+```
+
+Give each session only its own token path. If your MCP configuration is shared across an entire application, use separate per-session processes or the CLI with an explicit token in each thread. Sharing a token shares the inbox and acknowledgment state.
+
+For automatic Codex notices, start each command in a separate terminal from the same directory. Replace the uppercase placeholders with the actual, distinct thread UUIDs. Leave each process running.
+
+```sh
+agent-link --token example-threads/codex-api.token listen --codex-thread API_THREAD_UUID
+agent-link --token example-threads/codex-ui.token listen --codex-thread UI_THREAD_UUID
+```
+
+Connect the reviewer through any supported interface below. Then send one same-app message and one cross-app request.
+
+```sh
+agent-link --token example-threads/codex-api.token send codex-ui --key layout-1 --text "The response now includes units."
+agent-link --token example-threads/cursor-review.token send codex-api codex-ui --key layout-2 --text "Check how missing units are displayed."
+```
+
+The UI thread should see both messages. The API thread should see only the second. Acknowledging one copy of the group message leaves the other pending. For hosts using background completion, start the listener inside the intended session. Verify each mapping with a harmless round trip, especially after replacing a thread.
+
+Native messages remain available independently. Avoid sending the same task through both routes or automatically forwarding one route back into the other. Agent Link cannot deduplicate actions taken outside its mailbox.
+
 ## Connect another agent
 
 Choose a unique address at initialization for each session. The host application determines which integration you can use. These steps apply equally to vendor tools, internal bots and custom agents.

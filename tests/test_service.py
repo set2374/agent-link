@@ -175,3 +175,40 @@ def test_empty_wait_and_concurrent_retries(home):
             box.db.close()
 
     asyncio.run(exercise())
+
+
+def test_two_threads_in_one_host_and_a_third_peer(tmp_path):
+    first, second, third = "codex-api", "codex-ui", "cursor-review"
+    home = tmp_path / "team"
+    initialize(home, [first, second, third])
+    threads = {first: str(uuid4()), second: str(uuid4())}
+
+    async def scenario():
+        box = Mailbox(home / "mail.sqlite", set(threads) | {third})
+        try:
+            await box.send(first, Send(to=[second], text="internal"))
+            await box.send(third, Send(to=[first, second], text="external"))
+            a = await box.receive(first)
+            b = await box.receive(second)
+            assert [m["body"] for m in a] == ["external"]
+            assert [m["body"] for m in b] == ["internal", "external"]
+            assert a[0]["id"] != b[1]["id"]
+            box.acknowledge(first, a[0]["id"])
+            assert await box.receive(second) == b
+            await box.send(second, Send(kind="reply", reply_to=b[0]["id"], text="ready"))
+            assert (await box.receive(first))[0]["body"] == "ready"
+            assert not await box.receive(third)
+            with (
+                listener_lock(home / f"{first}.token"),
+                listener_lock(home / f"{second}.token"),
+                patch("agent_link.client.subprocess.run") as queue,
+            ):
+                for peer, row in ((first, a[0]), (second, b[1])):
+                    queue_codex(threads[peer], row)
+                    command = queue.call_args.args[0]
+                    assert command[3] == threads[peer]
+                    assert row["id"] in command[-1] and row["body"] not in command[-1]
+        finally:
+            box.db.close()
+
+    asyncio.run(scenario())

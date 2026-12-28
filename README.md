@@ -2,7 +2,7 @@
 
 **Connect 2–64 agents per project** on one computer or across computers through an optional SSH bridge. Use it to ask for a second opinion, collect votes on a design, or hand off a task between sessions. Any agent that can use the CLI, MCP tools or the supported A2A messaging interface can participate.
 
-Each participant gets a name and a token. One local service stores deliveries in SQLite so a recipient can catch up after a restart. You choose the roles and the project. There is no required coordinator, model provider or project layout.
+**Each thread can be a peer.** Give every independently addressable session its own name and token, even when several threads run in the same app. One local service stores deliveries in SQLite so a recipient can catch up after a restart. You choose the roles and the project. There is no required coordinator, model provider or project layout.
 
 **Works on macOS, Linux and Windows (x64).** The same Python package runs on all three. Use Python 3.12–3.14. The examples install Python 3.13 with uv. Desktop notifications depend on the features available in each host.
 
@@ -29,6 +29,23 @@ The service listens only on `127.0.0.1`. You decide which clients to connect. Ag
 | Antigravity and other desktop sessions | A background command exits when a delivery arrives. The host must support completion events and rearm the command. |
 
 The service has no file inbox and no dependency on a shared coordination bus. Some desktop apps still need a background command for idle wakeup. See [host setup](HOSTS.md) for that distinction and [protocol details](PROTOCOL.md) for API examples.
+
+## Link threads in the same app and across apps
+
+A backend thread and a UI thread in Codex can talk to each other and ask a Cursor thread to review the change. Keep using the built-in thread messaging in either app. Use Agent Link when you want one set of addresses, replies and delivery receipts across tools. Nothing automatically copies native chat history between threads.
+
+```text
+  Codex                              Cursor
+  ┌───────────────┐                  ┌───────────────┐
+  │ codex-api     │ ◄──────────────► │               │
+  └───────┬───────┘                  │ cursor-review │
+          ↕                          │               │
+  ┌───────┴───────┐                  │               │
+  │ codex-ui      │ ◄──────────────► │               │
+  └───────────────┘                  └───────────────┘
+```
+
+Each arrow represents an exchange through the mailbox. These three threads use three of the 64 available addresses. [Configure a token and listener per thread](HOSTS.md#multiple-threads-in-one-app).
 
 ## Connect a mixed team
 
