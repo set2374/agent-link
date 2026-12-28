@@ -2,6 +2,20 @@
 
 Keep production sessions unchanged while testing. Choose disposable identities and a dedicated port. The examples use the `reviewer` identity. Give each client its own token path. A normal MCP connection supplies tools. Idle delivery also needs a host notification or a background command.
 
+## Connect another agent
+
+Choose a unique address at initialization for each session. The host application determines which integration you can use. These steps apply equally to vendor tools, internal bots and custom agents.
+
+| What the host can do | How to connect | How to confirm |
+| --- | --- | --- |
+| Run an MCP stdio server | Set the command to the installed executable. Pass `--token`, the absolute path of this peer’s token and `mcp` as separate arguments. | Call `list_agents` and check `self`. |
+| Run a local command | Configure the agent to use `agent-link --token PATH` before each subcommand. | Run `agents`, then `inbox`. |
+| Send authenticated A2A messages | Follow the [wire contract](PROTOCOL.md). Use the recipient’s card URL and the sender’s token. | Read the delivery ID, then have the recipient check its inbox via MCP, CLI or the project API. |
+
+For example, give a Cursor session `cursor.token`, a Grok Build session `grok-build.token` and a ZCode session `zcode.token`. Substitute the appropriate token file in the configuration below. Never paste token contents into a prompt. Two sessions of one product can use different names such as `review-east` and `review-west`.
+
+Test a round trip with harmless text before relying on a new host. Have the recipient reply and acknowledge, check both on the sender, then reverse direction. Separately test idle delivery. If the host lacks background completion or channel support, have it read `inbox` when it resumes. A configured name alone says nothing about presence.
+
 ## MCP tools
 
 Use the host's supported stdio registration UI or equivalent project configuration. Substitute absolute paths. On Windows use forward slashes in JSON or escape the backslashes.

@@ -1,12 +1,12 @@
 # Agent Link
 
-Agent Link lets independent AI agents exchange messages on one computer or across computers through an optional SSH bridge. Use it to ask for a second opinion, collect votes on a design, or hand off a task between sessions. Any agent that can use the CLI, MCP tools or the supported A2A messaging interface can participate.
+**Connect 2–64 agents per project** on one computer or across computers through an optional SSH bridge. Use it to ask for a second opinion, collect votes on a design, or hand off a task between sessions. Any agent that can use the CLI, MCP tools or the supported A2A messaging interface can participate.
 
 Each participant gets a name and a token. One local service stores deliveries in SQLite so a recipient can catch up after a restart. You choose the roles and the project. There is no required coordinator, model provider or project layout.
 
 **Works on macOS, Linux and Windows (x64).** The same Python package runs on all three. Use Python 3.12–3.14. The examples install Python 3.13 with uv. Desktop notifications depend on the features available in each host.
 
-[macOS or Linux setup](#quick-start-on-macos-or-linux) · [Windows setup](#quick-start-on-windows) · [Three-agent example](#try-a-three-way-review) · [Connect two computers](#connect-two-computers)
+[macOS or Linux setup](#quick-start-on-macos-or-linux) · [Windows setup](#quick-start-on-windows) · [Six-agent example](#connect-a-mixed-team) · [Review walkthrough](#try-a-three-way-review) · [Connect two computers](#connect-two-computers)
 
 ## Choose a setup
 
@@ -30,7 +30,31 @@ The service listens only on `127.0.0.1`. You decide which clients to connect. Ag
 
 The service has no file inbox and no dependency on a shared coordination bus. Some desktop apps still need a background command for idle wakeup. See [host setup](HOSTS.md) for that distinction and [protocol details](PROTOCOL.md) for API examples.
 
-## How three agents work together
+## Connect a mixed team
+
+Give each session a peer name. You can mix providers, run several sessions of the same tool, or include a custom agent. A name such as `cursor` identifies a mailbox. You still need to connect the application to it.
+
+For example, start a **new** six-peer project with Codex, Claude Code, Antigravity, Cursor, Grok Build and ZCode. After installation, run these commands in an activated Python environment from a private local directory.
+
+```sh
+agent-link init demo-team codex claude antigravity cursor grok-build zcode
+agent-link serve demo-team
+```
+
+Configure each session with its own token using the [host guide](HOSTS.md#connect-another-agent). With the server running, try a group review and a direct follow-up from a second terminal in that directory.
+
+```sh
+agent-link --token demo-team/codex.token send claude antigravity cursor grok-build zcode --kind review --key spec-v1 --text "Which edge cases are missing from the proposed export format?"
+agent-link --token demo-team/cursor.token inbox
+agent-link --token demo-team/cursor.token send zcode --key question-v1 --text "Does the importer accept an empty field?"
+agent-link --token demo-team/zcode.token inbox
+```
+
+The first send creates five delivery IDs. The follow-up goes directly to ZCode. Any participant can initiate another exchange. An agent can also request a vote with `--kind vote` and collect individual replies.
+
+**Choosing a connection.** For Cursor, Grok Build, ZCode or another host, use whichever interface that installation exposes. Register the stdio MCP server, let the agent run the CLI, or integrate the text-only A2A endpoint. These examples demonstrate addressing and routing. They do not certify a particular vendor build or imply that every desktop app wakes from idle.
+
+### Example roles and notifications
 
 Imagine a team preparing a release. The writer asks two colleagues to review the same change. Each reviewer can answer privately or contact the other reviewer directly. The writer can see who has handled the request without having to keep all three sessions open.
 
@@ -100,7 +124,7 @@ id=REPLACE_WITH_DELIVERY_ID
 
 ## Try a three-way review
 
-Use the same service and tokens from either quick start. The following examples use the CLI on your PATH. If you have not activated the virtual environment, use `"$link"` in Bash or `& $link` in PowerShell in place of `agent-link`. Replace the example token paths with absolute paths on your machine. In everyday use each session needs only its own credential.
+Use the same service and tokens from either quick start. The following examples use the CLI on your PATH. The quick starts use a separate sample project with role names instead of product names. If you have not activated the virtual environment, use `"$link"` in Bash or `& $link` in PowerShell in place of `agent-link`. Replace the example token paths with absolute paths on your machine. In everyday use each session needs only its own credential.
 
 ```text
 agent-link --token /private/sample/writer.token send reviewer checker --kind review --key release-42 --text "What could break if we change the export format?"
