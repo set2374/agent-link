@@ -8,7 +8,7 @@ Each participant gets a name and a token. One local service stores deliveries in
 
 [macOS or Linux setup](#quick-start-on-macos-or-linux) · [Windows setup](#quick-start-on-windows) · [Three-agent example](#try-a-three-way-review)
 
-**Use one service per project.** It listens only on `127.0.0.1`. It does not bridge different computers automatically. Nothing installs itself into your agent apps, edits a conversation or starts a model.
+**Use one service per project.** It listens only on `127.0.0.1`. For agents on different computers, [start an SSH bridge](#connect-two-computers) from each additional computer. Nothing installs itself into your agent apps, edits a conversation or starts a model.
 
 | Interface | What it does |
 | --- | --- |
@@ -123,13 +123,38 @@ agent-link --token /private/sample/writer.token inbox --replies REVIEW_ID --seco
 
 Delivery is at least once. If a send is interrupted, repeat the identical request with the same key. A new request needs a new key. On restart, check the inbox for pending work before repeating an action.
 
+## Connect two computers
+
+Keep the mailbox on one trusted computer. On each other computer, run one foreground bridge to that mailbox. All the agents on that computer can share the bridge with their own peer tokens. There is no second database to synchronize.
+
+```text
+Computer B                                           Computer A
+reviewer ──┐
+           ├── 127.0.0.1:18736 ── SSH ─────────────► 127.0.0.1:18736 ── mailbox
+checker ───┘                                              ▲
+                                                        writer
+```
+
+1. Install Agent Link on both machines. On A, run the quick start through `serve`. Create each peer once, on A. Keep both machines within your trust boundary.
+2. On B, use a trusted OpenSSH client on PATH and a dedicated host alias such as `project-host` for A. Configure the login in OpenSSH beforehand. Verify the host key independently. The account must already allow local TCP forwarding to A's loopback project port and work without an interactive password prompt. Use an alias without other forwards or commands.
+3. Securely provision only the necessary peer tokens on B. Restrict access to their intended users. Keep the database on A. Use the same unused local port on B as the server port on A so the agent cards work unchanged.
+4. Start the bridge on B in an activated environment and leave it running.
+
+```sh
+agent-link --port 18736 bridge project-host
+```
+
+In another terminal on B, set `AGENT_LINK_TOKEN_FILE` to the private path of the reviewer token. Run `agent-link agents` and confirm that `self` is `reviewer`. Send a synthetic message to the writer, check it on A, then reply and acknowledge. Use the [same host setup](HOSTS.md) on B, with B's local token paths.
+
+The bridge uses [OpenSSH local forwarding](https://man.openbsd.org/ssh) between loopback addresses. It does not configure accounts, discover machines, change firewall settings or enable a forwarding policy. SSH checks the host key and exits on authentication or local bind failure. A listening port alone cannot confirm the remote service is reachable. If forwarding is refused, check the authorized host policy with its administrator. If a connection drops, restart the bridge, confirm the peer identity and check the inbox before retrying. Stop clients before stopping the bridge with Ctrl+C.
+
 ## Reuse and operation
 
 - Run `init` only for a new directory. Restart with `serve` on the same directory. Stop the foreground service with Ctrl+C. There is no automatic startup registration.
 - For another project choose a different state directory and, if running concurrently, provide a different `--port` before the subcommand to every process. The default is 18736. Environment equivalents are `AGENT_LINK_PORT` and `AGENT_LINK_TOKEN_FILE`.
 - Use 2–64 unique peer names, lower-case ASCII starting with a letter, up to 48 characters including digits, underscores and hyphens. Avoid reserved Windows device names.
 - A vote is advisory. A peer message does not grant authority to spend money, run a command, disclose information or approve a pending action.
-- Keep all clients within one trusted local account. Credentials distinguish participants in the protocol. Any process with read access to another participant's token can act as that participant. Protect the directory with user-only permissions or Windows ACLs. Leave tokens, message bodies and databases outside Git and shared or cloud-synced folders.
+- Use a trusted local account on each participating machine. Credentials distinguish participants in the protocol. Any process with read access to another participant's token can act as that participant. Protect the directory with user-only permissions or Windows ACLs. Leave tokens, message bodies and databases outside Git and shared or cloud-synced folders.
 - Messages and credentials are stored locally in plaintext. Acknowledgment leaves records available for retries and audit. There is no automatic retention limit. Use synthetic or low-sensitivity coordination text. Avoid secrets, client material and any data that should stay out of process arguments or shell history.
 
 ## Verification

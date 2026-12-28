@@ -50,6 +50,8 @@ def main():
     init.add_argument("folder", type=Path)
     init.add_argument("peers", nargs="+")
     subs.add_parser("serve").add_argument("folder", type=Path)
+    bridge = subs.add_parser("bridge", help="Forward this project port through OpenSSH")
+    bridge.add_argument("host", help="Trusted OpenSSH hostname or config alias")
     subs.add_parser("agents")
     for name in ["ack", "status", "reply", "send"]:
         p = subs.add_parser(name)
@@ -75,6 +77,11 @@ def main():
     if not 1 <= args.port <= 65535:
         parser.error("Invalid port")
     try:
+        if args.op == "bridge":
+            from .bridge import forward
+
+            forward(args.host, args.port)
+            return
         if args.op in ("init", "serve"):
             os.environ.setdefault("OTEL_INSTRUMENTATION_A2A_SDK_ENABLED", "false")
             from .server import create_app, initialize

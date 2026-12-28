@@ -21,3 +21,12 @@
 - Verdict: EXTENDS-NATIVE
 - Codex evidence: codex-rs/cli/src/main.rs and codex-rs/cli/src/queue_cmd.rs expose queue by exact thread or name. The optional client uses the exact UUID form.
 - Why ours: The native queue handles a single host. The project adds cross-host application receipts and peer mailboxes while leaving the native session lifecycle alone.
+
+## Reuse Review: SSH bridge
+
+- Need: Let remote peers use one mailbox while retaining loopback HTTP.
+- Search: Inspected agent_link/client.py (connect, events), server.py (card and loopback routing), agent_link/__main__.py, pyproject.toml, tests/test_release.py and installed OpenSSH 10.5. No existing cross-machine transport was present.
+- Native option: OpenSSH local port forwarding with a preconfigured host alias, existing SSH authentication and the existing token per peer.
+- Gap: Starting an equivalent forward by hand requires keeping the two loopback addresses, ports, host verification and failure behavior consistent.
+- Decision: Wrap the foreground client with an argument vector, one validated host and the same port on each end. Leave policy, keys and authorization to OpenSSH. Do not start the bridge implicitly.
+- Duplication check: No second server, custom transport protocol, new dependency, remote command execution or changes to mailbox storage. Tests exercise validation, failure propagation and effective OpenSSH configuration without a live account.
