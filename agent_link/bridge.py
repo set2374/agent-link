@@ -36,7 +36,7 @@ def forward(alias: str, port: int) -> None:
         alias,
     ]
     try:
-        result = subprocess.run(args)
+        result = subprocess.run(args, check=False)
     except KeyboardInterrupt:
         return
     if result.returncode:
