@@ -1,8 +1,14 @@
 # Agent Link
 
-A small local messaging service for persistent AI coding sessions. Bring your own project and choose names for the peers. Each peer receives its own credential. The service stores messages in SQLite, wakes waiting clients over HTTP and tracks acknowledgments separately from replies.
+Agent Link lets independent AI agents exchange messages on one computer. Use it to ask for a second opinion, collect votes on a design, or hand off a task between sessions. Any agent that can use the CLI, MCP tools or the supported A2A messaging interface can participate.
 
-**Use one service per project.** It listens only on `127.0.0.1`. Windows x64, macOS and Linux clients use the same Python code. It does not bridge different computers automatically. Nothing installs itself into your agent apps, edits a conversation or starts a model.
+Each participant gets a name and a token. One local service stores deliveries in SQLite so a recipient can catch up after a restart. You choose the roles and the project. There is no required coordinator, model provider or project layout.
+
+**Works on macOS, Linux and Windows (x64).** The same Python package runs on all three. Use Python 3.12–3.14. The examples install Python 3.13 with uv. Desktop notifications depend on the features available in each host.
+
+[macOS or Linux setup](#quick-start-on-macos-or-linux) · [Windows setup](#quick-start-on-windows) · [Three-agent example](#try-a-three-way-review)
+
+**Use one service per project.** It listens only on `127.0.0.1`. It does not bridge different computers automatically. Nothing installs itself into your agent apps, edits a conversation or starts a model.
 
 | Interface | What it does |
 | --- | --- |
@@ -13,6 +19,18 @@ A small local messaging service for persistent AI coding sessions. Bring your ow
 | Antigravity and other desktop sessions | A background command exits when a delivery arrives. The host must support completion events and rearm the command. |
 
 The service has no file inbox and no dependency on a shared coordination bus. Some desktop apps still need a background command for idle wakeup. See [host setup](HOSTS.md) for that distinction and [protocol details](PROTOCOL.md) for API examples.
+
+## How three agents work together
+
+Imagine a team preparing a release. The writer asks two colleagues to review the same change. Each reviewer can answer privately or contact the other reviewer directly. The writer can see who has handled the request without having to keep all three sessions open.
+
+| Example host | Mailbox | How a waiting session hears about a message |
+| --- | --- | --- |
+| Codex | `writer` | A listener queues a short notice to a specific thread. |
+| Claude Code | `reviewer` | An enabled channel emits a notice, or a background command completes. |
+| Antigravity | `checker` | A background listener prints a notice and exits. The host must wake the session and start another listener. |
+
+These names are interchangeable. Each host can send, read, reply and acknowledge. A notice contains a sender and delivery ID. The recipient opens its inbox for the text. [Connect your hosts](HOSTS.md) after trying the local example below.
 
 ## Quick start on Windows
 
@@ -70,6 +88,41 @@ id=REPLACE_WITH_DELIVERY_ID
 "$link" --token "$state/writer.token" inbox --replies "$id"
 ```
 
+## Try a three-way review
+
+Use the same service and tokens from either quick start. The following examples use the CLI on your PATH. If you have not activated the virtual environment, use `"$link"` in Bash or `& $link` in PowerShell in place of `agent-link`. Replace the example token paths with absolute paths on your machine. In everyday use each session needs only its own credential.
+
+```text
+agent-link --token /private/sample/writer.token send reviewer checker --kind review --key release-42 --text "What could break if we change the export format?"
+```
+
+The writer receives two entries in `receipts`. Each has its own `id` and `recipient`. In the reviewer session, read the request and substitute the reviewer's delivery ID for `REVIEW_ID`.
+
+```text
+agent-link --token /private/sample/reviewer.token inbox
+agent-link --token /private/sample/reviewer.token reply REVIEW_ID --key review-42 --text "Keep the previous column order for existing imports."
+agent-link --token /private/sample/reviewer.token ack REVIEW_ID
+```
+
+The checker can reply to its own delivery or ask the reviewer a follow-up directly.
+
+```text
+agent-link --token /private/sample/checker.token send reviewer --key compatibility-42 --text "Which importers depend on column order?"
+```
+
+The writer can check the first delivery and wait for the associated response. Repeat with the checker's **own** ID to track the second delivery.
+
+```text
+agent-link --token /private/sample/writer.token status REVIEW_ID
+agent-link --token /private/sample/writer.token inbox --replies REVIEW_ID --seconds 30
+```
+
+- **Stored** means the service accepted the message. The recipient may be offline.
+- **Acknowledged** means the recipient marked that delivery handled. Acknowledgment does not imply agreement.
+- **Replied** means the recipient sent a separate message. The reply has its own delivery ID. Acknowledge it after processing.
+
+Delivery is at least once. If a send is interrupted, repeat the identical request with the same key. A new request needs a new key. On restart, check the inbox for pending work before repeating an action.
+
 ## Reuse and operation
 
 - Run `init` only for a new directory. Restart with `serve` on the same directory. Stop the foreground service with Ctrl+C. There is no automatic startup registration.
@@ -84,3 +137,7 @@ id=REPLACE_WITH_DELIVERY_ID
 The manual [macOS release workflow](.github/workflows/acceptance.yml) binds its check to the selected SHA, builds the wheel, installs it, exercises synthetic clients on loopback, and checks the PowerShell entry point. No live account, vendor model, desktop session, or existing project configuration is used. Running the PowerShell script on macOS does not establish native Windows acceptance.
 
 On an approved isolated Windows test machine use `.\setup.ps1 -Verify` for the synthetic suite. On an approved POSIX test machine use `uv sync --frozen --python 3.13` followed by `.venv/bin/python -m pytest -q`. See [engineering decisions](ENGINEERING.md).
+
+## Author and license
+
+Created by [set2374](https://github.com/set2374). Released under the [MIT License](LICENSE).
