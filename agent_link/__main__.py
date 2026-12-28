@@ -97,7 +97,7 @@ def main():
             parser.error("Provide --token FILE or AGENT_LINK_TOKEN_FILE")
         asyncio.run(run(args))
     except (ValueError, OSError, httpx.HTTPError, Timeout) as e:
-        parser.exit(1, f"agent-link: {e}\\n")
+        parser.exit(1, f"agent-link: {e}\n")
 
 
 if __name__ == "__main__":

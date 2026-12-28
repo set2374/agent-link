@@ -41,3 +41,6 @@ jobs:
           cd "$RUNNER_TEMP"
           agent-link --help
           python -m pytest -q "$GITHUB_WORKSPACE/tests"
+      - name: Check the portable PowerShell setup on macOS
+        shell: pwsh
+        run: ./setup.ps1

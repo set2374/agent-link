@@ -4,6 +4,7 @@ import json
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from contextlib import contextmanager
@@ -16,9 +17,12 @@ CLI = [sys.executable, "-m", "agent_link"]
 @contextmanager
 def child(args):
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+        deadline = threading.Timer(45, p.kill)
+        deadline.start()
         try:
             yield p
         finally:
+            deadline.cancel()
             p.terminate()
             try:
                 p.wait(timeout=5)
@@ -28,7 +32,7 @@ def child(args):
 
 @pytest.fixture
 def runtime(tmp_path):
-    folder = tmp_path / "demo"
+    folder = tmp_path / "demo folder"
     subprocess.run([*CLI, "init", str(folder), "one", "two"], check=True)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -73,7 +77,7 @@ def test_mcp_channel(runtime):
             item = {"jsonrpc": "2.0", "method": method, "params": params}
             if id is not None:
                 item["id"] = id
-            mcp.stdin.write(json.dumps(item) + "\\n")
+            mcp.stdin.write(json.dumps(item) + "\n")
             mcp.stdin.flush()
 
         def read():

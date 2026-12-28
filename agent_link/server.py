@@ -4,7 +4,7 @@ import json
 import os
 import secrets
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from uuid import uuid4
 
 from a2a.server.request_handlers import RequestHandler
@@ -16,6 +16,7 @@ from filelock import FileLock
 from google.protobuf.json_format import MessageToDict
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.applications import Starlette
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -23,11 +24,16 @@ from starlette.routing import Route
 from .mailbox import NAME, Mailbox, Send
 
 
+def valid_peer(peer: str):
+    # Device names remain reserved on Windows even with a .token suffix.
+    return NAME.fullmatch(peer) and not PureWindowsPath(peer + ".token").is_reserved()
+
+
 def initialize(folder: Path, peers: list[str]):
     if (
         not 2 <= len(peers) <= 64
         or len(set(peers)) != len(peers)
-        or not all(NAME.fullmatch(x) for x in peers)
+        or not all(valid_peer(x) for x in peers)
     ):
         raise ValueError("Choose 2–64 distinct lowercase peer names")
     folder.mkdir(parents=True, mode=0o700, exist_ok=False)
@@ -142,7 +148,7 @@ def create_app(folder: Path, port: int):
     if os.name == "posix" and folder.stat().st_mode & 0o077:
         raise ValueError("State directory must be private (0700)")
     peers = json.loads((folder / "peers.json").read_text())
-    if not all(NAME.fullmatch(p) for p in peers):
+    if not all(valid_peer(p) for p in peers):
         raise ValueError("Invalid peer configuration")
     keys = {p: ("Bearer " + (folder / f"{p}.token").read_text().strip()).encode() for p in peers}
     if len(set(keys.values())) != len(peers) or any(len(v) < 40 for v in keys.values()):
@@ -198,7 +204,6 @@ def create_app(folder: Path, port: int):
     app = Starlette(routes=routes, lifespan=lifetime)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
-    @app.middleware("http")
     async def authenticate(request, call_next):
         headers = request.headers
         token = headers.get("authorization", "").encode("latin1")
@@ -224,4 +229,5 @@ def create_app(folder: Path, port: int):
         result.headers["Cache-Control"] = "no-store"
         return result
 
+    app.add_middleware(BaseHTTPMiddleware, dispatch=authenticate)
     return app

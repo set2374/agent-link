@@ -152,3 +152,10 @@ def test_single_listener_and_codex_notice(home):
         assert "must stay private" not in args[-1]
         with pytest.raises(ValueError):
             queue_codex("ambiguous", {})
+
+
+@pytest.mark.parametrize("bad", ["con", "com1", "nul", "lpt9", "../other", "two:extra", "A", "aux"])
+def test_portable_peer_addresses(tmp_path, bad):
+    with pytest.raises(ValueError):
+        initialize(tmp_path / "invalid", ["valid", bad])
+    assert not (tmp_path / "invalid").exists()
