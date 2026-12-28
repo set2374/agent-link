@@ -30,3 +30,22 @@
 - Gap: Starting an equivalent forward by hand requires keeping the two loopback addresses, ports, host verification and failure behavior consistent.
 - Decision: Wrap the foreground client with an argument vector, one validated host and the same port on each end. Leave policy, keys and authorization to OpenSSH. Do not start the bridge implicitly.
 - Duplication check: No second server, custom transport protocol, new dependency, remote command execution or changes to mailbox storage. Tests exercise validation, failure propagation and effective OpenSSH configuration without a live account.
+
+## Reuse Review: Codex inbox notifications
+
+- Need: Wake an idle thread once for a burst of pending work and discard notifications for batches already handled through another path.
+- Search: Inspected agent_link/client.py, agent_link/mailbox.py, tests/test_service.py, pyproject.toml, installed MCP and filelock, codex-rs/cli/src/queue_cmd.rs, Codex CLI 0.164.0 queue help and generated ThreadTurnsListParams, TurnStatus and ThreadQueueDeleteParams.
+- Native option: Retain the exact UUID queue command and existing mailbox receive cursor. Use a bounded stdio request to the installed app server for the latest turn's status with items omitted.
+- Gap: Queue submissions outlive mailbox acknowledgments. CLI queue offers no conditional enqueue or recall. An independent server cannot assume a thread unloaded there is idle in another process.
+- Decision: Reuse one status connection per pending batch. Wait on busy turns, coalesce pending pages and recheck before sending a generic notice. Leave receipts, session state and existing queue entries alone.
+- Duplication check: No new daemon, dependency, persistence mechanism or notification route. The existing CLI remains the sole writer for Codex notifications.
+
+## Root Cause Review: queued notices after acknowledgment
+
+- Symptom: Reading and acknowledging a burst while busy still results in a stream of stale Codex turns.
+- Root cause: The underlying listener contract treated every receive row as an independent durable queue submission. Once queued, the host and mailbox maintain unrelated lifecycles.
+- Evidence: The former watch loop called queue_codex once per events row. Mailbox.acknowledge updates the receipt only, and no queue submission ID was retained.
+- Scope: The affected path is Codex notification delivery, including replies, bursts spanning multiple pages and acknowledgments from another client.
+- Fix strategy: Use the pending inbox as the source for a single advisory wake. Defer during work, recheck after waiting and advance only through the submitted batch.
+- Regression test: The integration test and unit cases in tests/test_codex.py cover active and interrupted turns, missing status, acknowledgments during waits and dispatch, pagination, rearming and queue failures.
+- Blast radius: Only the optional Codex listener changes. No session resume, queue deletion, automatic acknowledgment or change to other hosts.

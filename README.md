@@ -74,7 +74,7 @@ Imagine a team preparing a release. The writer asks two colleagues to review the
 
 | Example host | Mailbox | How a waiting session hears about a message |
 | --- | --- | --- |
-| Codex | `writer` | A listener queues a short notice to a specific thread. |
+| Codex | `writer` | A listener groups pending mail into an inbox notice for a specific thread. |
 | Claude Code | `reviewer` | An enabled channel emits a notice, or a background command completes. |
 | Antigravity | `checker` | A background listener prints a notice and exits. The host must wake the session and start another listener. |
 

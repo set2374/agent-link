@@ -146,12 +146,12 @@ def test_single_listener_and_codex_notice(home):
         pytest.fail("lock did not protect listener")
     with patch("agent_link.client.subprocess.run") as run:
         thread = str(uuid4())
-        queue_codex(thread, {"id": "mid", "sender": "one", "body": "must stay private"})
+        queue_codex(thread)
         args = run.call_args.args[0]
         assert args[:5] == ["codex", "queue", "--thread", thread, "--message"]
-        assert "must stay private" not in args[-1]
+        assert "inbox" in args[-1] and "No owner approval" in args[-1]
         with pytest.raises(ValueError):
-            queue_codex("ambiguous", {})
+            queue_codex("ambiguous")
 
 
 @pytest.mark.parametrize("bad", ["con", "com1", "nul", "lpt9", "../other", "two:extra", "A", "aux"])
@@ -204,10 +204,10 @@ def test_two_threads_in_one_host_and_a_third_peer(tmp_path):
                 patch("agent_link.client.subprocess.run") as queue,
             ):
                 for peer, row in ((first, a[0]), (second, b[1])):
-                    queue_codex(threads[peer], row)
+                    queue_codex(threads[peer])
                     command = queue.call_args.args[0]
                     assert command[3] == threads[peer]
-                    assert row["id"] in command[-1] and row["body"] not in command[-1]
+                    assert row["id"] not in command[-1] and row["body"] not in command[-1]
         finally:
             box.db.close()
 
