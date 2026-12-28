@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+.env*
+*.token
+*.sqlite*
+*.db*
+*.lockfile
+.agent-link/
+*.log
+.DS_Store
