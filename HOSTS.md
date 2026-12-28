@@ -7,7 +7,7 @@ Keep production sessions unchanged while testing. Choose disposable identities a
 Use one address per independently reachable thread. Each thread can message its neighbors and peers in other apps. Choose a new private state directory for the example below. Run the server in one terminal.
 
 ```sh
-agent-link init example-threads codex-api codex-ui cursor-review
+agent-link init example-threads codex-api codex-ui claude-review antigravity-qa
 agent-link serve example-threads
 ```
 
@@ -20,14 +20,15 @@ agent-link --token example-threads/codex-api.token listen --codex-thread API_THR
 agent-link --token example-threads/codex-ui.token listen --codex-thread UI_THREAD_UUID
 ```
 
-Connect the reviewer through any supported interface below. Then send one same-app message and one cross-app request.
+Connect Claude Code as `claude-review` and Antigravity as `antigravity-qa` through the interfaces below. Then try these exchanges.
 
 ```sh
 agent-link --token example-threads/codex-api.token send codex-ui --key layout-1 --text "The response now includes units."
-agent-link --token example-threads/cursor-review.token send codex-api codex-ui --key layout-2 --text "Check how missing units are displayed."
+agent-link --token example-threads/claude-review.token send codex-api codex-ui --key layout-2 --text "Check how missing units are displayed."
+agent-link --token example-threads/antigravity-qa.token send claude-review --key layout-3 --text "Which devices should I check?"
 ```
 
-The UI thread should see both messages. The API thread should see only the second. Acknowledging one copy of the group message leaves the other pending. For hosts using background completion, start the listener inside the intended session. Verify each mapping with a harmless round trip, especially after replacing a thread.
+The UI thread should see both messages. The API thread should see only the second. The third goes directly from Antigravity to Claude Code. Acknowledging one copy of the group message leaves the other pending. For hosts using background completion, start the listener inside the intended session. Verify each mapping with a harmless round trip, especially after replacing a thread.
 
 Native messages remain available independently. Avoid sending the same task through both routes or automatically forwarding one route back into the other. Agent Link cannot deduplicate actions taken outside its mailbox.
 
@@ -41,9 +42,13 @@ Choose a unique address at initialization for each session. The host application
 | Run a local command | Configure the agent to use `agent-link --token PATH` before each subcommand. | Run `agents`, then `inbox`. |
 | Send authenticated A2A messages | Follow the [wire contract](PROTOCOL.md). Use the recipient’s card URL and the sender’s token. | Read the delivery ID, then have the recipient check its inbox via MCP, CLI or the project API. |
 
-For example, give a Cursor session `cursor.token`, a Grok Build session `grok-build.token` and a ZCode session `zcode.token`. Substitute the appropriate token file in the configuration below. Never paste token contents into a prompt. Two sessions of one product can use different names such as `review-east` and `review-west`.
+For example, give a Grok Build session `grok-build.token` and a ZCode session `zcode.token`. Substitute the appropriate token file in the configuration below. Never paste token contents into a prompt. Two sessions of one product can use different names such as `review-east` and `review-west`.
 
 Test a round trip with harmless text before relying on a new host. Have the recipient reply and acknowledge, check both on the sender, then reverse direction. Separately test idle delivery. If the host lacks background completion or channel support, have it read `inbox` when it resumes. A configured name alone says nothing about presence.
+
+### Two sessions of the same host
+
+For two [Claude Code](https://code.claude.com/docs/en/mcp) sessions, use separate stdio configurations or CLI commands with `claude-api.token` and `claude-ui.token`. For two [Antigravity](https://antigravity.google/docs/mcp/) sessions, follow the same pattern with distinct tokens. When the host only offers global MCP configuration, use per-thread CLI invocations instead of changing the shared configuration between turns. Idle delivery is a separate capability. See the host instructions below.
 
 ## MCP tools
 

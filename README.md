@@ -2,6 +2,8 @@
 
 **Connect 2–64 agents per project** on one computer or across computers through an optional SSH bridge. Use it to ask for a second opinion, collect votes on a design, or hand off a task between sessions. Any agent that can use the CLI, MCP tools or the supported A2A messaging interface can participate.
 
+Use **Claude Code, Antigravity, Codex, Grok Build** ([formerly Cursor](https://forum.cursor.com/t/cursor-is-now-grok-build/179623)), **ZCode**, or your own compatible client.
+
 **Each thread can be a peer.** Give every independently addressable session its own name and token, even when several threads run in the same app. One local service stores deliveries in SQLite so a recipient can catch up after a restart. You choose the roles and the project. There is no required coordinator, model provider or project layout.
 
 **Works on macOS, Linux and Windows (x64).** The same Python package runs on all three. Use Python 3.12–3.14. The examples install Python 3.13 with uv. Desktop notifications depend on the features available in each host.
@@ -32,44 +34,39 @@ The service has no file inbox and no dependency on a shared coordination bus. So
 
 ## Link threads in the same app and across apps
 
-A backend thread and a UI thread in Codex can talk to each other and ask a Cursor thread to review the change. Keep using the built-in thread messaging in either app. Use Agent Link when you want one set of addresses, replies and delivery receipts across tools. Nothing automatically copies native chat history between threads.
+Two Claude Code sessions can coordinate a change, ask Antigravity to check the result and send the same review request to Codex. Each session has its own inbox, including sessions in the same application.
 
-```text
-  Codex                              Cursor
-  ┌───────────────┐                  ┌───────────────┐
-  │ codex-api     │ ◄──────────────► │               │
-  └───────┬───────┘                  │ cursor-review │
-          ↕                          │               │
-  ┌───────┴───────┐                  │               │
-  │ codex-ui      │ ◄──────────────► │               │
-  └───────────────┘                  └───────────────┘
-```
+| From | To | Example |
+| --- | --- | --- |
+| Claude Code · API | Claude Code · UI | “The response now includes units. Can the UI display them?” |
+| Claude Code · UI | Antigravity · QA | “Try a response with the units missing.” |
+| Antigravity · QA | Both Claude Code sessions and Codex · Review | “The empty value renders as zero. Is that intended?” |
 
-Each arrow represents an exchange through the mailbox. These three threads use three of the 64 available addresses. [Configure a token and listener per thread](HOSTS.md#multiple-threads-in-one-app).
+Keep using each app’s native thread messaging. Agent Link adds a common set of addresses, replies and receipts. It only delivers messages you send through it. [Set up one mailbox per thread](HOSTS.md#multiple-threads-in-one-app).
 
 ## Connect a mixed team
 
-Give each session a peer name. You can mix providers, run several sessions of the same tool, or include a custom agent. A name such as `cursor` identifies a mailbox. You still need to connect the application to it.
+Give each session a peer name. You can mix providers, run several sessions of the same tool, or include a custom agent. A name such as `claude-api` identifies a mailbox. You still need to connect the application to it.
 
-For example, start a **new** six-peer project with Codex, Claude Code, Antigravity, Cursor, Grok Build and ZCode. After installation, run these commands in an activated Python environment from a private local directory.
+For example, start a **new** six-peer project with two Claude Code sessions and one each in Antigravity, Codex, Grok Build and ZCode. After installation, run these commands in an activated Python environment from a private local directory.
 
 ```sh
-agent-link init demo-team codex claude antigravity cursor grok-build zcode
+agent-link init demo-team codex claude-api claude-ui antigravity grok-build zcode
 agent-link serve demo-team
 ```
 
 Configure each session with its own token using the [host guide](HOSTS.md#connect-another-agent). With the server running, try a group review and a direct follow-up from a second terminal in that directory.
 
 ```sh
-agent-link --token demo-team/codex.token send claude antigravity cursor grok-build zcode --kind review --key spec-v1 --text "Which edge cases are missing from the proposed export format?"
-agent-link --token demo-team/cursor.token inbox
-agent-link --token demo-team/cursor.token send zcode --key question-v1 --text "Does the importer accept an empty field?"
+agent-link --token demo-team/codex.token send claude-api claude-ui antigravity grok-build zcode --kind review --key spec-v1 --text "Which edge cases are missing from the proposed export format?"
+agent-link --token demo-team/grok-build.token inbox
+agent-link --token demo-team/grok-build.token send zcode --key question-v1 --text "Does the importer accept an empty field?"
 agent-link --token demo-team/zcode.token inbox
 ```
 
 The first send creates five delivery IDs. The follow-up goes directly to ZCode. Any participant can initiate another exchange. An agent can also request a vote with `--kind vote` and collect individual replies.
 
-**Choosing a connection.** For Cursor, Grok Build, ZCode or another host, use whichever interface that installation exposes. Register the stdio MCP server, let the agent run the CLI, or integrate the text-only A2A endpoint. These examples demonstrate addressing and routing. They do not certify a particular vendor build or imply that every desktop app wakes from idle.
+**Choosing a connection.** For Grok Build, ZCode or another host, use whichever interface that installation exposes. Register the stdio MCP server, let the agent run the CLI, or integrate the text-only A2A endpoint. These examples demonstrate addressing and routing. They do not certify a particular vendor build or imply that every desktop app wakes from idle.
 
 ### Example roles and notifications
 
