@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import re
 import sqlite3
 from datetime import UTC, datetime
@@ -11,6 +12,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+LOG = logging.getLogger(__name__)
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,47}")
 Kind = Literal["message", "review", "vote", "reply"]
 
@@ -39,8 +41,9 @@ class Send(BaseModel):
 
 
 class Mailbox:
-    def __init__(self, path: Path, peers: set[str]):
+    def __init__(self, path: Path, peers: set[str], wake_adapter=None):
         self.peers = peers
+        self.wake_adapter = wake_adapter
         self.changed = asyncio.Condition()
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
@@ -53,19 +56,24 @@ class Mailbox:
             seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
             sender TEXT NOT NULL, recipient TEXT NOT NULL, request_id TEXT NOT NULL,
             kind TEXT NOT NULL, body TEXT NOT NULL, context TEXT NOT NULL,
-            reply_to TEXT REFERENCES messages(id), created TEXT NOT NULL, acknowledged TEXT,
+            reply_to TEXT REFERENCES messages(id), created TEXT NOT NULL,
+            first_read TEXT, acknowledged TEXT,
             UNIQUE(sender,request_id,recipient),
             FOREIGN KEY(sender,request_id) REFERENCES sends(sender,request_id));
         CREATE INDEX IF NOT EXISTS inbox ON messages(recipient,acknowledged,seq);
         CREATE INDEX IF NOT EXISTS replies ON messages(reply_to);
         """)
+        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(messages)")}
+        if "first_read" not in cols:
+            with self.db:
+                self.db.execute("ALTER TABLE messages ADD COLUMN first_read TEXT")
 
     def rows(self, query, args):
         return [dict(r) for r in self.db.execute(query, args)]
 
     def status(self, who, mid):
         row = self.db.execute(
-            """SELECT id,sender,recipient,context,created,acknowledged
+            """SELECT id,sender,recipient,context,created,first_read,acknowledged
           FROM messages WHERE id=? AND (sender=? OR recipient=?)""",
             (mid, who, who),
         ).fetchone()
@@ -82,7 +90,13 @@ class Mailbox:
             )
             if not result.rowcount:
                 raise ValueError("No such delivery")
-        return self.status(who, mid)
+        st = self.status(who, mid)
+        if self.wake_adapter is not None:
+            try:
+                self.wake_adapter.diagnostics.record_acknowledged(mid, st["acknowledged"])
+            except (OSError, ValueError, RuntimeError) as exc:
+                LOG.debug("Wake adapter hook failed: %s", exc)
+        return st
 
     async def send(self, who: str, req: Send):
         targets = sorted(set(req.to))
@@ -101,6 +115,7 @@ class Mailbox:
             raise ValueError("Unknown, empty or self destination")
         key = (who, req.request_id)
         payload = json.dumps([targets, req.text, req.kind, req.reply_to, context])
+        inserted = False
         async with self.changed:
             with self.db:
                 old = self.db.execute(
@@ -131,14 +146,31 @@ class Mailbox:
                             for t in targets
                         ],
                     )
+                    inserted = True
             self.changed.notify_all()
+        receipts = self.rows(
+            """SELECT seq,id,recipient,context,created,acknowledged
+            FROM messages WHERE sender=? AND request_id=? ORDER BY seq""",
+            key,
+        )
+        if inserted and self.wake_adapter is not None:
+            for item in receipts:
+                try:
+                    self.wake_adapter.notify_delivery(
+                        sender=who,
+                        recipient=item["recipient"],
+                        seq=item["seq"],
+                        delivery_id=item["id"],
+                        stored_at=item["created"],
+                    )
+                except (OSError, ValueError, RuntimeError) as exc:
+                    LOG.debug("Wake adapter hook failed: %s", exc)
         return {
             "request_id": req.request_id,
-            "receipts": self.rows(
-                """SELECT id,recipient,context,created,acknowledged
-            FROM messages WHERE sender=? AND request_id=? ORDER BY seq""",
-                key,
-            ),
+            "receipts": [
+                {k: item[k] for k in ("id", "recipient", "context", "created", "acknowledged")}
+                for item in receipts
+            ],
         }
 
     async def receive(self, who, after=0, seconds=0, reply_to=None):
@@ -156,10 +188,24 @@ class Mailbox:
 
         async with self.changed:
             try:
-                return (
+                items = (
                     await asyncio.wait_for(self.changed.wait_for(read), seconds)
                     if seconds
                     else read()
                 )
             except TimeoutError:
                 return []
+        if items and reply_to is None:
+            read_ts = now()
+            with self.db:
+                self.db.executemany(
+                    "UPDATE messages SET first_read=COALESCE(first_read,?) WHERE id=? AND recipient=?",
+                    [(read_ts, item["id"], who) for item in items],
+                )
+            if self.wake_adapter is not None:
+                for item in items:
+                    try:
+                        self.wake_adapter.diagnostics.record_first_read(item["id"], read_ts)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        LOG.debug("Wake adapter hook failed: %s", exc)
+        return items

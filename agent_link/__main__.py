@@ -20,6 +20,21 @@ async def run(args):
             await serve_stdio(client, args.token, args.claude_channel)
             return
         if op == "listen":
+            if args.webhook_port is not None:
+                from .wake import watch_webhook
+
+                who = (await api(client, "agents"))["self"]
+                secret = args.webhook_secret.read_text(encoding="utf-8").strip()
+                await watch_webhook(
+                    client,
+                    args.token,
+                    who,
+                    secret,
+                    args.webhook_port,
+                    after=args.after,
+                    fallback_seconds=args.fallback_seconds,
+                )
+                return
             await watch(client, args.token, args.codex_thread, args.after)
             return
         if op == "agents":
@@ -49,7 +64,14 @@ def main():
     init = subs.add_parser("init")
     init.add_argument("folder", type=Path)
     init.add_argument("peers", nargs="+")
-    subs.add_parser("serve").add_argument("folder", type=Path)
+    serve = subs.add_parser("serve")
+    serve.add_argument("folder", type=Path)
+    serve.add_argument(
+        "--wake-config",
+        type=Path,
+        default=None,
+        help="Optional JSON file configuring authenticated webhook wake endpoints",
+    )
     bridge = subs.add_parser("bridge", help="Forward this project port through OpenSSH")
     bridge.add_argument("host", help="Trusted OpenSSH hostname or config alias")
     subs.add_parser("agents")
@@ -72,10 +94,37 @@ def main():
     listen.add_argument(
         "--codex-thread", help="Explicitly opt into notice-only Codex queue delivery"
     )
+    listen.add_argument(
+        "--webhook-port",
+        type=int,
+        default=None,
+        help="Optional loopback port for authenticated webhook wake hints",
+    )
+    listen.add_argument(
+        "--webhook-secret",
+        type=Path,
+        default=None,
+        help="Private file containing the peer's HMAC webhook secret (>= 32 chars)",
+    )
+    listen.add_argument(
+        "--fallback-seconds",
+        type=float,
+        default=15.0,
+        help="Fallback timer poll interval in seconds when using --webhook-port",
+    )
     subs.add_parser("mcp").add_argument("--claude-channel", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("Invalid port")
+    if args.op == "listen" and args.webhook_port is not None:
+        if args.codex_thread:
+            parser.error("Choose one wake mechanism per token: --codex-thread or --webhook-port")
+        if not 1 <= args.webhook_port <= 65535:
+            parser.error("Invalid --webhook-port")
+        if args.webhook_secret is None:
+            parser.error("--webhook-secret is required with --webhook-port")
+        if args.fallback_seconds <= 0:
+            parser.error("--fallback-seconds must be positive")
     try:
         if args.op == "bridge":
             from .bridge import forward
@@ -93,7 +142,7 @@ def main():
             import uvicorn
 
             uvicorn.run(
-                create_app(args.folder, args.port),
+                create_app(args.folder, args.port, wake_config=args.wake_config),
                 host="127.0.0.1",
                 port=args.port,
                 access_log=False,
@@ -104,8 +153,10 @@ def main():
         if args.token is None:
             parser.error("Provide --token FILE or AGENT_LINK_TOKEN_FILE")
         asyncio.run(run(args))
-    except (ValueError, OSError, httpx.HTTPError, Timeout) as e:
-        parser.exit(1, f"agent-link: {e}\n")
+    except Timeout:
+        parser.exit(1, "Another listener is already active for this token\n")
+    except (OSError, ValueError, httpx.HTTPError) as exc:
+        parser.exit(1, f"{exc}\n")
 
 
 if __name__ == "__main__":
