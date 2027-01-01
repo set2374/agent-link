@@ -23,6 +23,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .mailbox import NAME, Mailbox, Send
+from .wake import WebhookWakeAdapter
 
 
 def valid_peer(peer: str):
@@ -150,7 +151,13 @@ def card(peer, url):
     )
 
 
-def create_app(folder: Path, port: int):
+def create_app(
+    folder: Path,
+    port: int,
+    *,
+    wake_config: Path | None = None,
+    wake_adapter: WebhookWakeAdapter | None = None,
+):
     if os.name == "posix" and folder.stat().st_mode & 0o077:
         raise ValueError("State directory must be private (0700)")
     peers = json.loads((folder / "peers.json").read_text())
@@ -159,7 +166,14 @@ def create_app(folder: Path, port: int):
     keys = {p: ("Bearer " + (folder / f"{p}.token").read_text().strip()).encode() for p in peers}
     if len(set(keys.values())) != len(peers) or any(len(v) < 40 for v in keys.values()):
         raise ValueError("Missing or duplicate credentials")
-    box = Mailbox(folder / "mail.sqlite", set(peers))
+    resolved_adapter = wake_adapter
+    if resolved_adapter is None:
+        cfg_path = wake_config if wake_config is not None else folder / "wake.json"
+        if cfg_path.exists():
+            resolved_adapter = WebhookWakeAdapter.from_file(cfg_path)
+        elif wake_config is not None:
+            raise ValueError("Wake configuration file not found")
+    box = Mailbox(folder / "mail.sqlite", set(peers), wake_adapter=resolved_adapter)
 
     @asynccontextmanager
     async def lifetime(app):
@@ -167,6 +181,8 @@ def create_app(folder: Path, port: int):
             try:
                 yield
             finally:
+                if resolved_adapter is not None:
+                    await resolved_adapter.close()
                 box.db.close()
 
     async def discovery(request):
@@ -193,6 +209,12 @@ def create_app(folder: Path, port: int):
                 and isinstance(data.get("id"), str)
             ):
                 out = (box.acknowledge if op == "ack" else box.status)(who, data["id"])
+            elif op == "diagnostics":
+                out = (
+                    resolved_adapter.diagnostics.snapshot(peer=who)
+                    if resolved_adapter is not None
+                    else {"counters": {}, "deliveries": []}
+                )
             else:
                 raise ValueError("Invalid operation")
             return JSONResponse(out)

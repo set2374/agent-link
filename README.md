@@ -29,6 +29,7 @@ The service listens only on `127.0.0.1`. You decide which clients to connect. Ag
 | Codex | Optional native `codex queue` notice to an explicit thread UUID |
 | Claude Code | Optional `claude/channel` notifications on a compatible, authorized host |
 | Antigravity and other desktop sessions | A background command exits when a delivery arrives. The host must support completion events and rearm the command. |
+| Optional webhook wake adapter | Authenticated HMAC-SHA256 opaque wake-only hints with bounded dedupe, burst coalescing, and timer fallback (see [host setup](HOSTS.md#choose-one-wake-mechanism-per-token)) |
 
 The service has no file inbox and no dependency on a shared coordination bus. Some desktop apps still need a background command for idle wakeup. See [host setup](HOSTS.md) for that distinction and [protocol details](PROTOCOL.md) for API examples.
 

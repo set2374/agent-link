@@ -49,3 +49,12 @@
 - Fix strategy: Use the pending inbox as the source for a single advisory wake. Defer during work, recheck after waiting and advance only through the submitted batch.
 - Regression test: The integration test and unit cases in tests/test_codex.py cover active and interrupted turns, missing status, acknowledgments during waits and dispatch, pagination, rearming and queue failures.
 - Blast radius: Only the optional Codex listener changes. No session resume, queue deletion, automatic acknowledgment or change to other hosts.
+
+## Reuse Review: Optional authenticated webhook wake adapter
+
+- Need: Provide an optional, best-effort, authenticated wake-only signal for peers that prefer push-based wake hints over polling, while keeping durable delivery and acknowledgments strictly on the existing mailbox and leaving all existing local listeners untouched.
+- Search: Inspected `agent_link/mailbox.py:42-168`, `agent_link/server.py:139-227`, `agent_link/client.py:132-160`, `agent_link/codex.py`, `agent_link/__main__.py`, and `pyproject.toml` (installed `httpx>=0.28`, `starlette>=0.48`, `uvicorn>=0.35`, `pydantic`, `filelock>=3.20`, plus Python stdlib `hmac`, `hashlib`, `collections.OrderedDict`).
+- Native option: Reuse `httpx.AsyncClient` for outbound webhook dispatch, `starlette`/`uvicorn` for the optional loopback receiver, `pydantic` strict models for opaque payload validation, stdlib `hmac`/`hashlib` for HMAC-SHA256 request signing, `filelock` (`listener_lock`) for single-wake-per-token enforcement, and the existing SQLite `messages` table for additive `first_read` lifecycle timestamps.
+- Gap: Existing local wake mechanisms (`codex queue`, `claude/channel`, background completion) do not expose an authenticated HTTP webhook signal with bounded deduplication, burst coalescing, self/ACK suppression, and separate storage/wake/first-read/ACK diagnostics.
+- Decision: Add an opt-in `agent_link/wake.py` module wired through optional parameters on `Mailbox` and `create_app` and optional CLI flags (`serve --wake-config`, `listen --webhook-port`). Keep default behavior completely unchanged when unconfigured.
+- Duplication check: Zero new third-party dependencies, no second mailbox store, no alternate receipt protocol, and no changes to existing Codex, Claude Code, or background-completion listener paths.

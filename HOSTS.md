@@ -92,6 +92,26 @@ The listener rechecks pending work immediately before calling `codex queue`. Han
 
 **Antigravity or a desktop client with background completion.** Run `agent-link --token PATH listen` as a background task inside the target session. The command waits for a pending delivery, prints one notice with a sequence number and exits. The host must wake the session on task completion. When the task returns, start the next listener with `--after SEQ` from that notice, then drain the MCP inbox and acknowledge each handled delivery. The listener waits on HTTP and does not tail a file. Never reopen a running desktop thread through a second CLI process or edit its session database.
 
+**Webhook wake adapter (optional).** For hosts that opt into authenticated HTTP wake hints instead of long-polling, configure per-peer endpoints in a private JSON file (or `wake.json` inside the state directory) and pass `--wake-config PATH` to `agent-link serve`. Each peer entry specifies `url` (loopback `http://127.0.0.1` / `localhost` / `::1`, SSH-forwarded loopback, or `https://`), a private `secret_file` (mode `0600`, at least 32 characters), and optional `coalesce_seconds` (default `3.0`) and `timeout_seconds` (default `2.0`). Outbound requests carry HMAC-SHA256 authentication headers (`X-Agent-Link-Peer`, `X-Agent-Link-Timestamp`, `X-Agent-Link-Nonce`, `X-Agent-Link-Signature`) and a strictly opaque JSON payload (`wake_id`, `recipient`, `event_type: "delivery"`, `cursor`) with no message body, context string, or credentials. Inbound requests enforce a bounded 4 KiB streaming body cap before parsing.
+
+Choose one host delivery mode per token (all guarded by the per-token listener lock and backed by a configurable rescue timer defaulting to `900` seconds / 15 minutes):
+
+- **Codex webhook bridge:** Combine `--webhook-port` with `--codex-thread UUID` so webhook hints trigger the existing Codex turn-observation, busy deferral, pagination, and `codex queue` path:
+
+```sh
+agent-link --token example-threads/reviewer.token listen --webhook-port 18910 --webhook-secret example-threads/reviewer.wake.secret --codex-thread THREAD_UUID --fallback-seconds 900
+```
+
+- **Background-completion one-shot mode (Antigravity / desktop background tasks):** Pass `--exit-on-delivery` so the listener prints one JSON notice with the latest sequence number and exits `0` for the host to wake and rearm with `--after SEQ`:
+
+```sh
+agent-link --token example-threads/reviewer.token listen --webhook-port 18910 --webhook-secret example-threads/reviewer.wake.secret --exit-on-delivery --fallback-seconds 900
+```
+
+- **Custom host primitive:** Call `agent_link.wake.watch_webhook(..., on_deliveries=..., is_busy=...)` directly in Python. Pending unacknowledged deliveries are recovered at startup, paginated across 50-row pages, and the cursor advances only after `on_deliveries` succeeds; callback failures retry automatically without stranding unacked mail.
+
+Webhook wakes are best-effort hints only. Duplicate `wake_id` values are suppressed in a bounded TTL cache, rapid bursts coalesce into one wake carrying the latest cursor, self-events and ACK-only updates never emit wakes, and unavailable or failing webhook endpoints fall back to the rescue timer with zero message loss. Existing local listeners (`listen`, `listen --codex-thread`, `mcp --claude-channel`) remain unchanged.
+
 A fresh listener without a cursor will notify again about any remaining unacknowledged delivery. Restart that way after a crash. A long-running listener can reconnect after a network interruption. It exits on authentication or registration errors. Only one local listener using the same token file can run at a time. Plain MCP tools may run alongside it. Copying the token to different paths defeats the lock.
 
 ## Receipt discipline
