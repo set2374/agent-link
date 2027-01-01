@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -39,6 +39,28 @@ WAKE_HEADER_PEER = "x-agent-link-peer"
 WAKE_HEADER_TIMESTAMP = "x-agent-link-timestamp"
 WAKE_HEADER_NONCE = "x-agent-link-nonce"
 WAKE_HEADER_SIGNATURE = "x-agent-link-signature"
+DEFAULT_RESCUE_FALLBACK_SECONDS = 900.0
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+_COUNTER_KEYS = (
+    "sent",
+    "failed",
+    "coalesced",
+    "duplicate",
+    "suppressed_self",
+    "suppressed_ack",
+    "unconfigured",
+    "received",
+    "receiver_duplicate",
+    "receiver_busy_deferred",
+    "auth_rejected",
+    "fallback_polls",
+    "callback_failures",
+)
+
+
+def _empty_counters() -> dict[str, int]:
+    return {k: 0 for k in _COUNTER_KEYS}
 
 
 def _utc_now() -> str:
@@ -80,6 +102,10 @@ class PeerWebhookConfig(BaseModel):
         parsed = urlparse(value)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError("Webhook URL must be http:// or https:// with a host")
+        if parsed.scheme == "http" and parsed.hostname.lower() not in LOOPBACK_HOSTS:
+            raise ValueError(
+                "Plain http:// webhook URLs are restricted to loopback (use https:// or SSH forwarding)"
+            )
         return value
 
     def resolve_secret(self, base_dir: Path | None = None) -> str:
@@ -92,12 +118,17 @@ class PeerWebhookConfig(BaseModel):
         path = Path(self.secret_file)
         if not path.is_absolute() and base_dir is not None:
             path = base_dir / path
-        if os.name == "posix" and path.exists() and (path.stat().st_mode & 0o077):
-            raise ValueError("Webhook secret file must be private (0600)")
-        value = path.read_text(encoding="utf-8").strip()
-        if len(value) < 32:
-            raise ValueError("Webhook secret must be at least 32 characters")
-        return value
+        return read_private_secret(path)
+
+
+def read_private_secret(path: Path) -> str:
+    """Read a webhook secret file, enforcing private permissions on POSIX."""
+    if os.name == "posix" and path.exists() and (path.stat().st_mode & 0o077):
+        raise ValueError("Webhook secret file must be private (0600)")
+    value = path.read_text(encoding="utf-8").strip()
+    if len(value) < 32:
+        raise ValueError("Webhook secret must be at least 32 characters")
+    return value
 
 
 class WakeConfig(BaseModel):
@@ -307,25 +338,17 @@ class DeliveryLifecycle:
 
 
 class WakeDiagnostics:
-    """Bounded in-memory diagnostics separating storage, wake, first read, and ACK."""
+    """Bounded in-memory diagnostics separating storage, wake, first read, and ACK.
+
+    Counters are tracked both globally (for in-process programmatic inspection)
+    and per peer (so peer-scoped snapshots never leak other peers' activity).
+    """
 
     def __init__(self, max_records: int = 2048) -> None:
         self.max_records = max_records
         self._records: OrderedDict[str, DeliveryLifecycle] = OrderedDict()
-        self.counters: dict[str, int] = {
-            "sent": 0,
-            "failed": 0,
-            "coalesced": 0,
-            "duplicate": 0,
-            "suppressed_self": 0,
-            "suppressed_ack": 0,
-            "unconfigured": 0,
-            "received": 0,
-            "receiver_duplicate": 0,
-            "receiver_busy_deferred": 0,
-            "auth_rejected": 0,
-            "fallback_polls": 0,
-        }
+        self.counters: dict[str, int] = _empty_counters()
+        self._peer_counters: dict[str, dict[str, int]] = {}
 
     def _get_or_create(
         self, delivery_id: str, recipient: str = "", seq: int = 0
@@ -385,8 +408,11 @@ class WakeDiagnostics:
         if rec is not None and rec.acknowledged_at is None:
             rec.acknowledged_at = ack_at or _utc_now()
 
-    def inc(self, counter: str, amount: int = 1) -> None:
+    def inc(self, counter: str, amount: int = 1, *, peer: str | None = None) -> None:
         self.counters[counter] = self.counters.get(counter, 0) + amount
+        if peer is not None:
+            bucket = self._peer_counters.setdefault(peer, _empty_counters())
+            bucket[counter] = bucket.get(counter, 0) + amount
 
     def snapshot(self, peer: str | None = None) -> dict[str, Any]:
         items = [
@@ -394,8 +420,12 @@ class WakeDiagnostics:
             for rec in self._records.values()
             if peer is None or rec.recipient == peer
         ]
+        if peer is None:
+            counters = dict(self.counters)
+        else:
+            counters = dict(self._peer_counters.get(peer, _empty_counters()))
         return {
-            "counters": dict(self.counters),
+            "counters": counters,
             "deliveries": items,
         }
 
@@ -473,23 +503,23 @@ class WebhookWakeAdapter:
         self.diagnostics.record_stored(delivery_id, recipient, seq, stored_at)
 
         if event_type != "delivery":
-            self.diagnostics.inc("suppressed_ack")
+            self.diagnostics.inc("suppressed_ack", peer=recipient)
             self.diagnostics.record_wake_outcome([delivery_id], "suppressed_ack")
             return WakeDispatchResult(outcome="suppressed_ack")
 
         if sender == recipient:
-            self.diagnostics.inc("suppressed_self")
+            self.diagnostics.inc("suppressed_self", peer=recipient)
             self.diagnostics.record_wake_outcome([delivery_id], "suppressed_self")
             return WakeDispatchResult(outcome="suppressed_self")
 
         if self._closed or recipient not in self.config.peers:
-            self.diagnostics.inc("unconfigured")
+            self.diagnostics.inc("unconfigured", peer=recipient)
             self.diagnostics.record_wake_outcome([delivery_id], "unconfigured")
             return WakeDispatchResult(outcome="unconfigured")
 
         resolved_wake_id = wake_id or f"wake-{delivery_id}"
         if self._dedupe.seen_or_add(resolved_wake_id):
-            self.diagnostics.inc("duplicate")
+            self.diagnostics.inc("duplicate", peer=recipient)
             self.diagnostics.record_wake_outcome([delivery_id], "duplicate")
             return WakeDispatchResult(outcome="duplicate", wake_id=resolved_wake_id)
 
@@ -499,7 +529,7 @@ class WebhookWakeAdapter:
         if existing is not None:
             existing.cursor = max(existing.cursor, seq)
             existing.delivery_ids.append(delivery_id)
-            self.diagnostics.inc("coalesced")
+            self.diagnostics.inc("coalesced", peer=recipient)
             self.diagnostics.record_wake_outcome([delivery_id], "coalesced")
             return WakeDispatchResult(outcome="coalesced", wake_id=existing.wake_id)
 
@@ -550,18 +580,18 @@ class WebhookWakeAdapter:
                 timeout=peer_cfg.timeout_seconds,
             )
             if 200 <= resp.status_code < 300:
-                self.diagnostics.inc("sent")
+                self.diagnostics.inc("sent", peer=recipient)
                 self.diagnostics.record_wake_outcome(
                     batch.delivery_ids, "sent", status_code=resp.status_code
                 )
             else:
-                self.diagnostics.inc("failed")
+                self.diagnostics.inc("failed", peer=recipient)
                 self.diagnostics.record_wake_outcome(
                     batch.delivery_ids, "failed", status_code=resp.status_code
                 )
         except (httpx.HTTPError, OSError, ValueError, RuntimeError) as exc:
             LOG.debug("Best-effort wake dispatch failed: %s", exc)
-            self.diagnostics.inc("failed")
+            self.diagnostics.inc("failed", peer=recipient)
             self.diagnostics.record_wake_outcome(batch.delivery_ids, "failed")
 
     async def flush(self, timeout: float = 5.0) -> None:
@@ -645,19 +675,19 @@ class WakeReceiver:
         )
         if signal is None:
             if status in (401, 403):
-                self.diagnostics.inc("auth_rejected")
+                self.diagnostics.inc("auth_rejected", peer=self.peer)
             return status, {"error": reason}
 
         if self._wake_dedupe.seen_or_add(signal.wake_id):
-            self.diagnostics.inc("receiver_duplicate")
+            self.diagnostics.inc("receiver_duplicate", peer=self.peer)
             return 200, {"status": "duplicate", "wake_id": signal.wake_id}
 
-        self.diagnostics.inc("received")
+        self.diagnostics.inc("received", peer=self.peer)
 
         if self._is_busy is not None and self._is_busy():
             if self._deferred is None or signal.cursor >= self._deferred.cursor:
                 self._deferred = signal
-            self.diagnostics.inc("receiver_busy_deferred")
+            self.diagnostics.inc("receiver_busy_deferred", peer=self.peer)
             return 202, {"status": "deferred_busy", "wake_id": signal.wake_id}
 
         result = self._on_wake(signal)
@@ -679,11 +709,34 @@ class WakeReceiver:
         return True
 
 
+async def _read_bounded_body(request, max_bytes: int = WAKE_MAX_BODY_BYTES) -> bytes | None:
+    """Enforce body size cap before and while streaming chunks."""
+    content_length = request.headers.get("content-length")
+    if content_length is not None and (
+        not content_length.isdigit() or int(content_length) > max_bytes
+    ):
+        return None
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(buf) + len(chunk) > max_bytes:
+            return None
+        buf.extend(chunk)
+    return bytes(buf)
+
+
 def create_wake_receiver_app(receiver: WakeReceiver) -> Starlette:
-    """Create a minimal Starlette ASGI app exposing POST /v1/wake."""
+    """Create a minimal Starlette ASGI app exposing POST /v1/wake with bounded reads."""
 
     async def wake_endpoint(request):
-        body = await request.body()
+        body = await _read_bounded_body(request, WAKE_MAX_BODY_BYTES)
+        if body is None:
+            return JSONResponse(
+                {"error": "Wake payload too large"},
+                status_code=413,
+                headers={"Cache-Control": "no-store"},
+            )
         status, payload = await receiver.handle_request(request.headers, body)
         return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
 
@@ -698,6 +751,27 @@ def create_wake_receiver_app(receiver: WakeReceiver) -> Starlette:
     )
 
 
+async def _fetch_all_pending(client: httpx.AsyncClient, after: int) -> list[dict[str, Any]]:
+    """Paginate over all pending unacknowledged deliveries without skipping rows."""
+    all_rows: list[dict[str, Any]] = []
+    page_cursor = after
+    while True:
+        page = (await _receive_page(client, page_cursor))
+        if not page:
+            break
+        all_rows.extend(page)
+        page_cursor = page[-1]["seq"]
+        if len(page) < 50:
+            break
+    return all_rows
+
+
+async def _receive_page(client: httpx.AsyncClient, after: int) -> list[dict[str, Any]]:
+    from .client import api
+
+    return (await api(client, "receive", after=after, seconds=0))["peer_data"]
+
+
 async def watch_webhook(
     client: httpx.AsyncClient,
     token_file: Path,
@@ -706,25 +780,40 @@ async def watch_webhook(
     port: int,
     *,
     after: int = 0,
-    fallback_seconds: float = 15.0,
+    fallback_seconds: float = DEFAULT_RESCUE_FALLBACK_SECONDS,
+    retry_seconds: float = 2.0,
+    busy_poll_seconds: float = 1.0,
+    codex_thread: str | None = None,
+    exit_on_delivery: bool = False,
     on_deliveries: Callable[[list[dict[str, Any]]], Awaitable[None] | None] | None = None,
     is_busy: BusyCheck | None = None,
     stop_event: asyncio.Event | None = None,
     diagnostics: WakeDiagnostics | None = None,
 ) -> None:
-    """Run one webhook wake receiver + timer fallback loop under the peer listener lock.
+    """Run one webhook wake receiver + rescue timer loop under the peer listener lock.
 
-    If a webhook wake arrives, immediately drains pending deliveries from the mailbox.
-    If webhooks fail or are unavailable, the fallback timer still retrieves messages
-    with zero message loss.
+    Supports three host integration modes:
+    - Native Codex bridge (codex_thread set): reuses agent_link.client._wake
+      to observe turn state, defer while busy, paginate, and call codex queue.
+    - Background-completion one-shot mode (exit_on_delivery=True): prints one
+      JSON notice with the latest seq and exits 0 so hosts that wake on task
+      completion can drain the inbox and rearm with --after SEQ.
+    - Programmatic host callback (on_deliveries / is_busy): invokes the caller's
+      callback with all paginated pending deliveries and advances the cursor
+      strictly AFTER the callback succeeds.
+
+    At startup, immediately recovers any already-pending unacknowledged deliveries.
     """
     import uvicorn
 
-    from .client import api, listener_lock, notice
+    from .client import _pending, _wake, listener_lock, notice
 
+    resolved_thread = str(UUID(codex_thread)) if codex_thread is not None else None
     diag = diagnostics or WakeDiagnostics()
     wake_event = asyncio.Event()
     cursor = after
+    codex_previous = None
+    needs_retry = False
 
     async def _on_wake(_signal: WakeSignal) -> None:
         wake_event.set()
@@ -748,40 +837,107 @@ async def watch_webhook(
     )
     server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
 
-    async def _drain() -> None:
-        nonlocal cursor
-        rows = (await api(client, "receive", after=cursor, seconds=0))["peer_data"]
+    async def _drain() -> bool:
+        """Drain pending deliveries. Returns True if caller should exit (exit_on_delivery)."""
+        nonlocal cursor, codex_previous, needs_retry
+        if resolved_thread is not None:
+            try:
+                if await _pending(client, cursor):
+                    cursor, codex_previous = await _wake(
+                        client, resolved_thread, cursor, codex_previous
+                    )
+                needs_retry = False
+            except (httpx.HTTPError, OSError, ValueError, RuntimeError) as exc:
+                LOG.debug("Codex webhook wake failed; will retry without advancing cursor: %s", exc)
+                diag.inc("callback_failures", peer=peer)
+                needs_retry = True
+            return False
+
+        try:
+            rows = await _fetch_all_pending(client, cursor)
+        except (httpx.HTTPError, OSError) as exc:
+            LOG.debug("Mailbox poll failed; will retry: %s", exc)
+            needs_retry = True
+            return False
+
         if not rows:
-            return
-        cursor = rows[-1]["seq"]
+            needs_retry = False
+            return False
+
+        next_cursor = rows[-1]["seq"]
         if on_deliveries is not None:
-            res = on_deliveries(rows)
-            if res is not None:
-                await res
-        else:
-            for row in rows:
-                print(json.dumps({"notice": notice(row), "seq": row["seq"]}), flush=True)
+            try:
+                res = on_deliveries(rows)
+                if res is not None:
+                    await res
+            except (OSError, ValueError, RuntimeError) as exc:
+                LOG.debug("Host delivery callback failed; cursor preserved at %d: %s", cursor, exc)
+                diag.inc("callback_failures", peer=peer)
+                needs_retry = True
+                return False
+            cursor = next_cursor
+            needs_retry = False
+            return exit_on_delivery
+
+        if exit_on_delivery:
+            print(
+                json.dumps(
+                    {
+                        "notice": notice(rows[0]),
+                        "seq": next_cursor,
+                        "count": len(rows),
+                    }
+                ),
+                flush=True,
+            )
+            cursor = next_cursor
+            needs_retry = False
+            return True
+
+        for row in rows:
+            print(json.dumps({"notice": notice(row), "seq": row["seq"]}), flush=True)
+        cursor = next_cursor
+        needs_retry = False
+        return False
 
     with listener_lock(token_file):
         serve_task = asyncio.create_task(server.serve())
         try:
             while not server.started and not serve_task.done():
                 await asyncio.sleep(0.01)
+
+            # Startup recovery: drain any unacknowledged deliveries immediately if idle.
+            if (is_busy is None or not is_busy()) and await _drain():
+                return
+
             while stop_event is None or not stop_event.is_set():
+                busy_now = is_busy is not None and is_busy()
+                if needs_retry:
+                    wait_timeout = min(retry_seconds, fallback_seconds)
+                    is_rescue_wait = False
+                elif receiver.has_deferred or busy_now:
+                    wait_timeout = min(busy_poll_seconds, fallback_seconds)
+                    is_rescue_wait = False
+                else:
+                    wait_timeout = fallback_seconds
+                    is_rescue_wait = True
+
                 waiters = [asyncio.create_task(wake_event.wait())]
                 if stop_event is not None:
                     waiters.append(asyncio.create_task(stop_event.wait()))
                 done, pending = await asyncio.wait(
-                    waiters, timeout=fallback_seconds, return_when=asyncio.FIRST_COMPLETED
+                    waiters, timeout=wait_timeout, return_when=asyncio.FIRST_COMPLETED
                 )
                 for p in pending:
                     p.cancel()
                 if pending:
                     await asyncio.gather(*pending, return_exceptions=True)
-                if not done:
-                    diag.inc("fallback_polls")
+
+                if not done and is_rescue_wait:
+                    diag.inc("fallback_polls", peer=peer)
                 elif wake_event.is_set():
                     wake_event.clear()
+
                 if stop_event is not None and stop_event.is_set():
                     break
                 if is_busy is not None and is_busy():
@@ -789,10 +945,8 @@ async def watch_webhook(
                 if receiver.has_deferred:
                     await receiver.drain_deferred()
                     wake_event.clear()
-                try:
-                    await _drain()
-                except httpx.TransportError:
-                    await asyncio.sleep(0.5)
+                if await _drain():
+                    return
         finally:
             server.should_exit = True
             await serve_task

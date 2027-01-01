@@ -9,6 +9,7 @@ import httpx
 from filelock import Timeout
 
 from .client import api, connect, watch
+from .wake import DEFAULT_RESCUE_FALLBACK_SECONDS, read_private_secret
 
 
 async def run(args):
@@ -24,7 +25,7 @@ async def run(args):
                 from .wake import watch_webhook
 
                 who = (await api(client, "agents"))["self"]
-                secret = args.webhook_secret.read_text(encoding="utf-8").strip()
+                secret = read_private_secret(args.webhook_secret)
                 await watch_webhook(
                     client,
                     args.token,
@@ -33,6 +34,8 @@ async def run(args):
                     args.webhook_port,
                     after=args.after,
                     fallback_seconds=args.fallback_seconds,
+                    codex_thread=args.codex_thread,
+                    exit_on_delivery=args.exit_on_delivery,
                 )
                 return
             await watch(client, args.token, args.codex_thread, args.after)
@@ -104,27 +107,35 @@ def main():
         "--webhook-secret",
         type=Path,
         default=None,
-        help="Private file containing the peer's HMAC webhook secret (>= 32 chars)",
+        help="Private file (0600) containing the peer's HMAC webhook secret (>= 32 chars)",
     )
     listen.add_argument(
         "--fallback-seconds",
         type=float,
-        default=15.0,
-        help="Fallback timer poll interval in seconds when using --webhook-port",
+        default=DEFAULT_RESCUE_FALLBACK_SECONDS,
+        help="Rescue timer poll interval in seconds when using --webhook-port (default: 900)",
+    )
+    listen.add_argument(
+        "--exit-on-delivery",
+        action="store_true",
+        help="With --webhook-port, print one JSON notice on delivery and exit (for background-completion hosts)",
     )
     subs.add_parser("mcp").add_argument("--claude-channel", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("Invalid port")
-    if args.op == "listen" and args.webhook_port is not None:
-        if args.codex_thread:
-            parser.error("Choose one wake mechanism per token: --codex-thread or --webhook-port")
-        if not 1 <= args.webhook_port <= 65535:
-            parser.error("Invalid --webhook-port")
-        if args.webhook_secret is None:
-            parser.error("--webhook-secret is required with --webhook-port")
-        if args.fallback_seconds <= 0:
-            parser.error("--fallback-seconds must be positive")
+    if args.op == "listen":
+        if args.exit_on_delivery and args.webhook_port is None:
+            parser.error("--exit-on-delivery requires --webhook-port")
+        if args.webhook_port is not None:
+            if args.codex_thread and args.exit_on_delivery:
+                parser.error("Choose one host delivery mode: --codex-thread or --exit-on-delivery")
+            if not 1 <= args.webhook_port <= 65535:
+                parser.error("Invalid --webhook-port")
+            if args.webhook_secret is None:
+                parser.error("--webhook-secret is required with --webhook-port")
+            if args.fallback_seconds <= 0:
+                parser.error("--fallback-seconds must be positive")
     try:
         if args.op == "bridge":
             from .bridge import forward
